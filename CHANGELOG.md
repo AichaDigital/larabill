@@ -4,6 +4,8 @@ All notable changes to `larabill` will be documented in this file.
 
 ## [Unreleased]
 
+## [9.7.0] - 2026-12-12
+
 > **Ships migrations: no new ones, but `php artisan migrate` in production changes — read the first entry.** Upgrade: the usual ritual, `composer update aichadigital/larabill`, `php artisan larabill:install --no-migrate`, `php artisan migrate`.
 
 ### Fixed
