@@ -47,8 +47,7 @@ The host application's `users` table MUST have these columns for larabill to wor
 
 ## Package Tables
 
-These tables are created by larabill migrations. In development environments,
-migrations are loaded automatically. In production, use `php artisan larabill:install`.
+These tables are created by larabill migrations, which `php artisan migrate` loads from the package in every environment, unless the application holds copies published by `php artisan larabill:install` (see the README, «Migrations»).
 
 ### Core Tables
 

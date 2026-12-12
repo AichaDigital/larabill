@@ -91,7 +91,7 @@ The `larabill:install` command:
 
 1. **Preflight check** on `users.id`. Aborts immediately if the column type is not UUID-compatible (bigint, ULID, anything else).
 2. Publishes config (`config/larabill.php`).
-3. Publishes migrations in the correct order (FK dependencies respected).
+3. On a first install in production, or with `--force`, publishes copies of the migrations in the correct order (FK dependencies respected). Otherwise `php artisan migrate` runs them from the package, in every environment (see the README, «Migrations»).
 4. Offers to run migrations (interactive, prompt skipped in `--no-interaction` mode).
 
 Expected output on success:
@@ -100,8 +100,7 @@ Expected output on success:
 🚀 Installing Larabill...
 ✓ User ID type: uuid (preflight passed)
 📝 Publishing configurations...
-📄 Publishing migrations in correct order...
-✓ Published 31 migrations
+✓ Migrations auto-loaded from package
 🔄 Running migrations...
 ✅ Larabill installed successfully!
 ```

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace AichaDigital\Larabill\Console;
 
+use AichaDigital\Larabill\Support\MigrationSource;
 use Illuminate\Console\Command;
+use Illuminate\Database\Migrations\MigrationRepositoryInterface;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
@@ -15,7 +17,7 @@ use Illuminate\Support\Facades\Schema;
 class LarabillInstallCommand extends Command
 {
     protected $signature = 'larabill:install
-                            {--force : Force overwrite of existing migrations and publish in non-production}
+                            {--force : Overwrite the published config and migration copies, and publish copies in any environment}
                             {--no-migrate : Skip running migrations}';
 
     protected $description = 'Install Larabill package with proper configuration';
@@ -117,14 +119,21 @@ class LarabillInstallCommand extends Command
         $this->info('🚀 Installing Larabill...');
         $this->newLine();
 
-        // 1. Validar pre-requisitos básicos (existencia de tabla users)
-        if (! $this->validatePrerequisites()) {
-            return self::FAILURE;
-        }
+        // Completing published copies only writes files, and `migrate` refuses
+        // to run until they are complete: on a database built from zero, the
+        // users table cannot exist yet (AID-2653)
+        if (Schema::hasTable('users') || ! MigrationSource::hasPublishedCopies()) {
+            // 1. Validar pre-requisitos básicos (existencia de tabla users)
+            if (! $this->validatePrerequisites()) {
+                return self::FAILURE;
+            }
 
-        // 2. Preflight UUID-first: users.id debe ser UUID compatible
-        if (! $this->verifyUsersTableUuid()) {
-            return self::FAILURE;
+            // 2. Preflight UUID-first: users.id debe ser UUID compatible
+            if (! $this->verifyUsersTableUuid()) {
+                return self::FAILURE;
+            }
+        } else {
+            $this->warn('⚠ No users table yet: users.id could not be checked. It must be a UUID (docs/setup-uuid.md).');
         }
 
         // 3. Publicar configuraciones
@@ -135,7 +144,7 @@ class LarabillInstallCommand extends Command
             '--force'    => $this->option('force'),
         ]);
 
-        // 4. Publicar migraciones EN ORDEN (solo en production o con --force)
+        // 4. Publicar migraciones EN ORDEN (see shouldPublishMigrations())
         if ($this->shouldPublishMigrations()) {
             $this->info('📄 Publishing migrations in correct order...');
             $published = $this->publishMigrationsInOrder();
@@ -144,9 +153,8 @@ class LarabillInstallCommand extends Command
                 $this->comment('⚠ No new migrations to publish (use --force to overwrite)');
             }
         } else {
-            $this->info('✓ Migrations auto-loaded from package (non-production environment)');
-            $this->comment('  Migrations are loaded directly via ServiceProvider — no publishing needed.');
-            $this->comment('  Use --force to publish copies anyway, or deploy to production where publishing is required.');
+            $this->info('✓ Migrations auto-loaded from package');
+            $this->comment('  `php artisan migrate` runs them from the package — no publishing needed.');
             $published = 0;
         }
 
@@ -156,7 +164,7 @@ class LarabillInstallCommand extends Command
 
             // En modo no-interactivo o producción, solo informar
             if ($this->option('no-interaction') || app()->environment('production')) {
-                $this->info('✓ Migrations published successfully');
+                $this->info('✓ Migrations ready');
                 $this->newLine();
                 $this->comment('📋 Next step:');
                 $this->line('   Run migrations: php artisan migrate --force');
@@ -328,14 +336,29 @@ class LarabillInstallCommand extends Command
             return true;
         }
 
-        // In production, migrations MUST be published (ServiceProvider skips loadMigrationsFrom)
-        if (app()->environment('production')) {
+        // An application that runs on published copies keeps them complete
+        if (MigrationSource::hasPublishedCopies() || $this->recordedCopies() !== []) {
             return true;
         }
 
-        // In non-production, ServiceProvider auto-loads via loadMigrationsFrom()
-        // Publishing would create duplicates causing "table already exists" errors
-        return false;
+        // A first install in production publishes, unless `migrate` already ran
+        // the package's own files: copies of those would run twice (AID-2653)
+        return app()->environment('production')
+            && MigrationSource::recordedFromPackage($this->migrationRepository()) === [];
+    }
+
+    /**
+     * @return array<string, string> migration => name the database records
+     */
+    protected function recordedCopies(): array
+    {
+        return MigrationSource::recordedCopies($this->migrationRepository());
+    }
+
+    protected function migrationRepository(): MigrationRepositoryInterface
+    {
+        // Not through the migrator: resolving it fixes which files it loads
+        return app('migration.repository');
     }
 
     protected function publishMigrationsInOrder(): int
@@ -343,6 +366,8 @@ class LarabillInstallCommand extends Command
         $packagePath = dirname(__DIR__, 2).'/database/migrations';
         $targetPath  = database_path('migrations');
         $timestamp   = now();
+        $recorded    = $this->recordedCopies();
+        $fromPackage = MigrationSource::recordedFromPackage($this->migrationRepository());
 
         $published = 0;
 
@@ -378,19 +403,27 @@ class LarabillInstallCommand extends Command
                 continue;
             }
 
-            // Generar timestamp incremental para mantener orden
-            $migrationTimestamp = $timestamp->copy()->addSeconds((int) $order);
-            $targetFile         = $targetPath.'/'.$migrationTimestamp->format('Y_m_d_His').'_'.$migrationName.'.php';
+            // Already ran from the package: a copy would run it again
+            if (in_array(MigrationSource::migrationOf($migrationName), $fromPackage, true) && ! $this->option('force')) {
+                continue;
+            }
 
-            // If forcing, remove existing files with the same migration name first
-            if ($this->option('force') && ! empty($existingFiles)) {
-                foreach ($existingFiles as $existing) {
-                    File::delete($existing);
-                }
+            // A copy never changes its name: Laravel would run it again. So an
+            // existing copy is overwritten in place, and one that ran but is
+            // gone comes back under the name the database records.
+            $targetFiles  = $existingFiles;
+            $recordedName = $recorded[MigrationSource::migrationOf($migrationName)] ?? null;
+
+            if ($targetFiles === []) {
+                // Generar timestamp incremental para mantener orden
+                $newName       = $timestamp->copy()->addSeconds((int) $order)->format('Y_m_d_His').'_'.$migrationName;
+                $targetFiles[] = $targetPath.'/'.($recordedName ?? $newName).'.php';
             }
 
             // Copiar archivo (strip .stub extension if present)
-            File::copy($stubFile, $targetFile);
+            foreach ($targetFiles as $targetFile) {
+                File::copy($stubFile, $targetFile);
+            }
             $published++;
         }
 

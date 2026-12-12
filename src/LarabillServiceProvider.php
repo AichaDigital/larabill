@@ -17,7 +17,11 @@ use AichaDigital\Larabill\Listeners\LogBillingSummary;
 use AichaDigital\Larabill\Listeners\SendInvoiceNotification;
 use AichaDigital\Larabill\Listeners\SyncLarabillInvoiceVerification;
 use AichaDigital\Larabill\Services\TaxCalculation\VatCalculationStrategy;
+use AichaDigital\Larabill\Support\MigrationSource;
 use AichaDigital\LaraVerifactu\Events\InvoiceRegisteredEvent;
+use Illuminate\Database\Events\MigrationsStarted;
+use Illuminate\Database\Events\NoPendingMigrations;
+use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Facades\Event;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
@@ -61,10 +65,8 @@ class LarabillServiceProvider extends PackageServiceProvider
         // Register event listeners
         $this->registerEventListeners();
 
-        // Load migrations automatically in non-production environments
-        // In production, migrations should be explicitly published via larabill:install
-        if ($this->app->runningInConsole() && ! $this->app->environment('production')) {
-            $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        if ($this->app->runningInConsole()) {
+            $this->registerMigrations();
         }
 
         // Register install command manually (package not built with Spatie skeleton)
@@ -76,6 +78,35 @@ class LarabillServiceProvider extends PackageServiceProvider
                 StalledPreparationsCommand::class,
             ]);
         }
+    }
+
+    /**
+     * Load the package's migrations in every environment, unless the application
+     * holds published copies of them (AID-2653).
+     *
+     * Do not add an environment condition here: a deploy must find the schema.
+     * The choice is made when the migrator resolves, not at boot, so that a
+     * `larabill:install` earlier in the same process counts.
+     */
+    protected function registerMigrations(): void
+    {
+        $this->callAfterResolving('migrator', function (Migrator $migrator): void {
+            if (! MigrationSource::hasPublishedCopies()) {
+                $migrator->path(MigrationSource::packagePath());
+            }
+        });
+
+        // NoPendingMigrations matters as much as MigrationsStarted: when every
+        // published copy ran and a newer migration was never published, Laravel
+        // sees nothing to do.
+        Event::listen(
+            [MigrationsStarted::class, NoPendingMigrations::class],
+            function (MigrationsStarted|NoPendingMigrations $event): void {
+                if ($event->method === 'up') {
+                    MigrationSource::assertSafeToMigrate($this->app->make('migrator'));
+                }
+            }
+        );
     }
 
     /**
@@ -103,7 +134,6 @@ class LarabillServiceProvider extends PackageServiceProvider
             ->hasViews()
             ->hasTranslations();
 
-        // Note: Migrations load automatically via loadMigrationsFrom() in boot()
-        // In production, use `php artisan larabill:install` for controlled publishing
+        // Note: migrations are registered in boot(), see registerMigrations()
     }
 }

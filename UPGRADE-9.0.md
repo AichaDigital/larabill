@@ -19,6 +19,18 @@ php artisan migrate
 - **What an unresolvable entry means for the consumer:** the ledger keeps working untouched (`remaining()`, FIFO, funding checks never read the column), but every call to `AdvanceInvoiceBuilder::deductionLine()`/`rectificativeLines()` on its exits throws `InvalidAdvanceInvoiceException::unresolvedEntryPosition` with the entry id. Resolving a declared-unresolvable entry is an operator decision over real evidence and is out of 9.0 scope.
 - The migration is idempotent and resumable: the `addColumn` DDL is `hasColumn`-guarded and the backfill runs per entry in its own transaction, so an interrupted run repeats cleanly and a re-run writes no-ops on already-banded entries.
 
+## Migrations in production (the 9.x release that ships AID-2653)
+
+`php artisan migrate` no longer depends on the environment: it runs larabill's migrations from the package, in production too, unless `database/migrations` holds copies published by `larabill:install`. The ritual above stays valid and covers every case:
+
+| Your production install | What happens |
+|---|---|
+| Never published | `migrate --force` creates the whole schema |
+| Published, ritual followed | No change |
+| Published, `larabill:install` skipped after an update | `migrate` fails before its first migration and names what is missing. Run `php artisan larabill:install --no-migrate`, then `migrate` |
+| Published and migrated, copies lost | `migrate` fails before its first migration. `php artisan larabill:install --no-migrate` restores them under the names the database records |
+| Published and migrated, copies in another directory | `migrate` fails before its first migration. Move them to `database/migrations`, not renamed |
+
 ## The platform jump
 
 - **PHP `^8.4` and Laravel 13 only** (`illuminate/* ^13.0`). The CI matrix runs PHP 8.4 × Laravel 13.
