@@ -19,9 +19,9 @@ use Illuminate\Support\Facades\File;
  * validates the production install sequence against real FKs (AID-287).
  *
  * This case reproduces the production path:
- *  - environment=production → LarabillServiceProvider skips loadMigrationsFrom(),
- *    so the ONLY migrations that exist are the stubs the install command
- *    publishes (no double-migration against the dev `.php` set).
+ *  - environment=production → `larabill:install` publishes its stubs. Since
+ *    AID-2653 the package loads its own migrations in production too, and steps
+ *    aside when database_path('migrations') holds published copies.
  *  - database_path() is redirected to a per-test temp dir so the publish target
  *    is isolated and torn down cleanly.
  *
@@ -42,12 +42,14 @@ abstract class InstallCommandMysqlTestCase extends MysqlIntegrationTestCase
             return;
         }
 
-        // Production disables the ServiceProvider's loadMigrationsFrom(), so the
-        // published stubs are the only migrations that run.
+        // In production `larabill:install` publishes copies of the migrations.
         $app->detectEnvironment(fn (): string => 'production');
 
         // Isolate database_path('migrations') (the publish target) per test.
-        $this->tempBasePath = sys_get_temp_dir().'/larabill_install_'.uniqid('', true);
+        // Kept across newProcess(): the files of a deploy outlive one command.
+        if ($this->tempBasePath === '') {
+            $this->tempBasePath = sys_get_temp_dir().'/larabill_install_'.uniqid('', true);
+        }
         File::ensureDirectoryExists($this->tempBasePath.'/migrations');
         $app->useDatabasePath($this->tempBasePath);
     }
@@ -59,6 +61,40 @@ abstract class InstallCommandMysqlTestCase extends MysqlIntegrationTestCase
         }
 
         parent::tearDown();
+    }
+
+    /**
+     * Boot a new application over the same files and the same database, as each
+     * `php artisan` of a deploy does: the migrator's paths are fixed per process.
+     */
+    protected function newProcess(): void
+    {
+        $this->refreshApplication();
+    }
+
+    protected function migrateInNewProcess(): void
+    {
+        $this->newProcess();
+
+        $this->artisan('migrate', ['--force' => true, '--database' => 'testing'])->assertExitCode(0);
+    }
+
+    protected function installInNewProcess(): void
+    {
+        $this->newProcess();
+
+        $this->artisan('larabill:install', ['--no-interaction' => true])->assertExitCode(0);
+    }
+
+    /**
+     * @return list<string> the published copies, by file name without extension
+     */
+    protected function publishedCopies(): array
+    {
+        return array_map(
+            fn (string $file): string => basename($file, '.php'),
+            File::glob(database_path('migrations').'/*.php') ?: [],
+        );
     }
 
     /**

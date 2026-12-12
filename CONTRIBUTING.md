@@ -11,20 +11,9 @@ This package serves as the **reference implementation** for all AichaDigital pac
 
 ### Required Pattern
 
-Migrations load automatically via `loadMigrationsFrom()` in the ServiceProvider's `boot()` method:
+Migrations load automatically from the package, in **every** environment (`LarabillServiceProvider::registerMigrations()`, AID-2653), unless the application holds copies published by `php artisan larabill:install`: then the copies are the only source. Never add an environment condition there — a deploy must find the schema.
 
-```php
-public function boot(): void
-{
-    parent::boot();
-
-    if ($this->app->runningInConsole() && ! $this->app->environment('production')) {
-        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
-    }
-}
-```
-
-In production, migrations are published via `php artisan larabill:install`.
+`Support\MigrationSource` decides it and stops a `migrate` that would run a migration twice or leave one out. It matches a copy with its package file by the name without the timestamp, so the `$migrationOrder` name and the `.php` name MUST be the same.
 
 
 ### Two Types of Migration Files
@@ -32,10 +21,10 @@ In production, migrations are published via `php artisan larabill:install`.
 **`.php` (timestamped)** — Package tables that auto-load via ServiceProvider:
 
 - Every table owned by larabill MUST have a timestamped `.php` file
-- Auto-loaded in development via `loadMigrationsFrom()`
+- Auto-loaded from the package (no published copies)
 - Example: `2024_12_01_000003_create_invoices_table.php`
 
-**`.php.stub`** — For `larabill:install` production publishing:
+**`.php.stub`** — For applications that publish with `larabill:install`:
 
 - Every `.php` migration **MUST** have a corresponding `.stub` (a dedicated one —
   do **not** rely on the install command's timestamped-`.php` fallback; it silently

@@ -20,7 +20,7 @@
 
 > 🔔 **Planned major — agreement model redesign ([ADR-015](docs/ADR-015-agreement-anatomy-modality-cadence-lifecycle.md))** — a major release is being planned that redesigns the service agreement model: lifecycle states unify `CANCELLED`/`EXPIRED` into `CLOSED` with a data-driven closure-reason vocabulary, billing cadence becomes a quantity + unit model instead of a closed enum, agreements gain explicit modality (recurring / one-time / non-billable) and renewal attributes, and a per-product guarantee/refund window is introduced. There will be **no second engine and no logic coexistence**; the retired public surface ships through 7.0 as **deprecated shims** (working, mapped to the new model) and is removed in 8.0, honouring the deprecation window of [STABILITY.md](STABILITY.md). Data migrations ship with the release, treating existing rows. Status: decision accepted, implementation pending — see [ADR-015](docs/ADR-015-agreement-anatomy-modality-cadence-lifecycle.md) and [STABILITY.md](STABILITY.md).
 
-> ℹ️ **Schema upgrade policy (stable versions = respect for data)** — since 1.0, larabill treats your database as a contract: schema changes ship WITH their upgrade path. Every release that touches tables includes a data-aware migration (existing rows are transformed, never discarded), and breaking majors ship an `UPGRADE-X.md` guide in the dist. To upgrade an existing install: `composer update aichadigital/larabill`, re-run `php artisan larabill:install --no-migrate` (idempotent — it publishes only the NEW migrations, skipping the ones you already have), then `php artisan migrate`. Never use `migrate:fresh` on a database with real data.
+> ℹ️ **Schema upgrade policy (stable versions = respect for data)** — since 1.0, larabill treats your database as a contract: schema changes ship WITH their upgrade path. Every release that touches tables includes a data-aware migration (existing rows are transformed, never discarded), and breaking majors ship an `UPGRADE-X.md` guide in the dist. To upgrade an existing install: `composer update aichadigital/larabill`, re-run `php artisan larabill:install --no-migrate` (idempotent — if you run on published copies it adds only the NEW ones; otherwise it publishes nothing, see [Migrations](#migrations)), then `php artisan migrate`. Never use `migrate:fresh` on a database with real data.
 
 > ⚠️ **Upgrading?** Follow the guides sequentially: [UPGRADE-4.0.md](UPGRADE-4.0.md) (3.x → 4.0, VAT verification moves to [`lararoi`](https://github.com/aichadigital/lararoi)), [UPGRADE-5.0.md](UPGRADE-5.0.md) (4.x → 5.0, real fiscal series separated from the fiscal type), [UPGRADE-6.0.md](UPGRADE-6.0.md) (5.x → 6.0, deprecated surface removed — zero migrations), [UPGRADE-7.0.md](UPGRADE-7.0.md) (6.x → 7.0, agreement model redesign) and [UPGRADE-9.0.md](UPGRADE-9.0.md) (8.x → 9.0, advance invoices, PHP 8.4 / Laravel 13, shim retirement).
 
@@ -80,10 +80,23 @@ php artisan vendor:publish --tag="larabill-config"
 php artisan larabill:install
 ```
 
-This will:
-1. Publish migrations
-2. Run database migrations
-3. Seed default tax categories and rates
+This checks that `users.id` is UUID-compatible, publishes the config, and tells you to run (or runs) `php artisan migrate`.
+
+### Migrations
+
+`php artisan migrate` runs larabill's migrations straight from the package, in every environment, production included. There is nothing to publish.
+
+An application that prefers to own the files can publish copies of them: the first `larabill:install` in production does it when no larabill migration has run yet, and `larabill:install --force` does it anywhere. From then on the copies in `database/migrations` are the only source, in every environment:
+
+- Commit them, and never rename, move or delete them.
+- Run `php artisan larabill:install --no-migrate` after each update, to publish the new ones.
+
+If the copies are incomplete, or a migration would run twice, `migrate` stops before the first one and names the files and the way out. Limits of that check:
+
+- It knows a copy by its file name, not by its content.
+- It looks at `database/migrations` and the registered migration paths, not at the files of `migrate --path`. Larabill's migrations are not part of a `--path` run unless you name their directory.
+- `migrate:fresh` drops the tables before any check.
+- `larabill:install` reads the default connection. To restore lost copies from the records of another one, run it with `DB_CONNECTION` set to that one.
 
 ### Diagnostic Commands
 
@@ -103,9 +116,6 @@ decision, and it is yours.
 ### Manual Installation (if preferred)
 
 ```bash
-# Publish migrations
-php artisan vendor:publish --tag="larabill-migrations"
-
 # Run migrations
 php artisan migrate
 
