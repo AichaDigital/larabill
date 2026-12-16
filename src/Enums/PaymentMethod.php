@@ -13,6 +13,7 @@ enum PaymentMethod: int
     case Card         = 1;
     case Cash         = 2;
     case Other        = 3;
+    case DirectDebit  = 4; // AID-2398: domiciliación (SEPA direct debit)
 
     public function label(): string
     {
@@ -21,6 +22,7 @@ enum PaymentMethod: int
             self::Card         => __('larabill::enums.payment_method.card'),
             self::Cash         => __('larabill::enums.payment_method.cash'),
             self::Other        => __('larabill::enums.payment_method.other'),
+            self::DirectDebit  => __('larabill::enums.payment_method.direct_debit'),
         };
     }
 
@@ -32,6 +34,7 @@ enum PaymentMethod: int
             self::Card->value         => self::Card->label(),
             self::Cash->value         => self::Cash->label(),
             self::Other->value        => self::Other->label(),
+            self::DirectDebit->value  => self::DirectDebit->label(),
         ];
     }
 }

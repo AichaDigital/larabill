@@ -66,6 +66,12 @@ it('resolves every fiscal serie without special conditions to FISCAL', function 
     expect(resolveType($invoice))->toBe(TemplateInvoiceType::FISCAL);
 })->with([
     'standard invoice' => InvoiceSerieType::INVOICE,
-    'simplified'       => InvoiceSerieType::SIMPLIFIED,
     'rectificative'    => InvoiceSerieType::RECTIFICATIVE,
 ]);
+
+it('resolves a simplified serie to SIMPLIFIED (AID-2376, RD 1619/2012 art. 7.1)', function () {
+    $invoice        = new Invoice;
+    $invoice->serie = InvoiceSerieType::SIMPLIFIED;
+
+    expect(resolveType($invoice))->toBe(TemplateInvoiceType::SIMPLIFIED);
+});

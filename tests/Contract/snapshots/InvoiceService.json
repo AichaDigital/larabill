@@ -124,6 +124,17 @@
                 }
             ]
         },
+        "fitsSimplifiedInvoice": {
+            "returnType": "bool",
+            "static": false,
+            "parameters": [
+                {
+                    "name": "$subject",
+                    "type": "AichaDigital\\Larabill\\Models\\Invoice|AichaDigital\\Lara100\\ValueObjects\\FixedDecimal",
+                    "default": null
+                }
+            ]
+        },
         "getProformaFiscalChanges": {
             "returnType": "array",
             "static": false,

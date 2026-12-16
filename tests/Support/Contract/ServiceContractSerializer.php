@@ -122,11 +122,34 @@ final class ServiceContractSerializer
             return $value;
         }
 
-        if (is_array($value) && $value === []) {
-            return '[]';
+        if (is_array($value)) {
+            // A non-empty array default used to reach get_class() and throw
+            // TypeError (AID-2429). No snapshot carries one, so `[]` keeps its
+            // output and a non-empty array records its elements.
+            return self::exportArray($value);
         }
 
         return '['.get_class($value).']';
+    }
+
+    /**
+     * One-line rendering of an array default: `[]`, `[1, 'a']`, `['k' => [2, 3]]`.
+     *
+     * @param  array<array-key, mixed>  $value
+     */
+    public static function exportArray(array $value): string
+    {
+        $items = [];
+        foreach ($value as $key => $item) {
+            $items[] = (array_is_list($value) ? '' : var_export($key, true).' => ').match (true) {
+                is_array($item)   => self::exportArray($item),
+                $item === null    => 'null',
+                is_scalar($item)  => var_export($item, true),
+                default           => '['.get_debug_type($item).']',
+            };
+        }
+
+        return '['.implode(', ', $items).']';
     }
 
     private function typeToString(?ReflectionType $type, ?ReflectionClass $declaring = null): ?string

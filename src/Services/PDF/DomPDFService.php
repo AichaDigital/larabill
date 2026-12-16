@@ -132,6 +132,7 @@ class DomPDFService
             'proforma'       => 'larabill::pdf.invoice.proforma',
             'reverse_charge' => 'larabill::pdf.invoice.reverse-charge',
             'exempt'         => 'larabill::pdf.invoice.exempt',
+            'simplified'     => 'larabill::pdf.invoice.simplified',
         ];
     }
 
@@ -232,6 +233,7 @@ class DomPDFService
             TemplateInvoiceType::REVERSE_CHARGE => 'larabill::pdf.invoice.reverse-charge',
             TemplateInvoiceType::EXEMPT         => 'larabill::pdf.invoice.exempt',
             TemplateInvoiceType::FISCAL         => 'larabill::pdf.invoice.fiscal',
+            TemplateInvoiceType::SIMPLIFIED     => 'larabill::pdf.invoice.simplified',
         };
     }
 
@@ -242,16 +244,19 @@ class DomPDFService
      * registry speaks presentation vocabulary (`TemplateInvoiceType`). This is
      * the only place one becomes the other: proforma keeps its own family,
      * reverse charge (ROI) takes precedence over VAT exemption, and every
-     * other fiscal serie (invoice, simplified, rectificative) presents as
-     * FISCAL.
+     * other fiscal serie (invoice, rectificative) presents as FISCAL. Since
+     * 9.8.0 (AID-2376) a SIMPLIFIED serie presents as SIMPLIFIED: art. 7.1
+     * content, no recipient block — it precedes reverse charge and
+     * exemption, which a simplified invoice does not carry.
      */
     protected function resolveTemplateType(Invoice $invoice): TemplateInvoiceType
     {
         return match (true) {
-            $invoice->serie === InvoiceSerieType::PROFORMA => TemplateInvoiceType::PROFORMA,
-            $this->isReverseCharge($invoice)               => TemplateInvoiceType::REVERSE_CHARGE,
-            $this->isExemptInvoice($invoice)               => TemplateInvoiceType::EXEMPT,
-            default                                        => TemplateInvoiceType::FISCAL,
+            $invoice->serie === InvoiceSerieType::PROFORMA   => TemplateInvoiceType::PROFORMA,
+            $invoice->serie === InvoiceSerieType::SIMPLIFIED => TemplateInvoiceType::SIMPLIFIED,
+            $this->isReverseCharge($invoice)                 => TemplateInvoiceType::REVERSE_CHARGE,
+            $this->isExemptInvoice($invoice)                 => TemplateInvoiceType::EXEMPT,
+            default                                          => TemplateInvoiceType::FISCAL,
         };
     }
 
@@ -305,6 +310,12 @@ class DomPDFService
             'fiscal_data'       => [
                 'reverse_charge' => $this->isReverseCharge($invoice),
                 'exempt'         => $this->isExemptInvoice($invoice),
+                // AID-2376 (gate rounds 2-3, V3/V1): whether the document charges
+                // any tax — a document that does is neither exempt nor
+                // reverse-charged. The model's own predicate: non-zero header tax
+                // OR any non-zero entry in a line's tax breakdown (a header that
+                // nets to zero, or is negative, still charges tax).
+                'charges_tax'    => $invoice->hasRealTax(),
             ],
             'include_qr'        => $includeQR,
             'generated_at'      => now(),

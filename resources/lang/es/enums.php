@@ -36,6 +36,7 @@ return [
         'card'          => 'Tarjeta',
         'cash'          => 'Efectivo',
         'other'         => 'Otro',
+        'direct_debit'  => 'Domiciliación bancaria',
     ],
 
     'allocation_status' => [

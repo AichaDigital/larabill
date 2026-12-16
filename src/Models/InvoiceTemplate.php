@@ -162,6 +162,7 @@ class InvoiceTemplate extends Model
             'proforma'       => 'Factura Proforma',
             'reverse-charge' => 'Factura Reverse Charge',
             'exempt'         => 'Factura Exenta',
+            'simplified'     => 'Factura Simplificada',
         ];
     }
 
