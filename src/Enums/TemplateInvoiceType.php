@@ -18,6 +18,7 @@ enum TemplateInvoiceType: int
     case PROFORMA       = 1;  // Proforma invoice
     case REVERSE_CHARGE = 2;  // Reverse charge (intra-EU B2B)
     case EXEMPT         = 3;  // Tax exempt invoice
+    case SIMPLIFIED     = 4;  // Simplified invoice, RD 1619/2012 art. 7.1 (AID-2376)
 
     /**
      * Get human-readable label.
@@ -29,6 +30,7 @@ enum TemplateInvoiceType: int
             self::PROFORMA       => 'Proforma',
             self::REVERSE_CHARGE => 'Reverse Charge',
             self::EXEMPT         => 'Exempt',
+            self::SIMPLIFIED     => 'Simplified',
         };
     }
 
@@ -47,6 +49,7 @@ enum TemplateInvoiceType: int
             self::PROFORMA       => 'proforma',
             self::REVERSE_CHARGE => 'reverse-charge',
             self::EXEMPT         => 'exempt',
+            self::SIMPLIFIED     => 'simplified',
         };
     }
 
@@ -60,6 +63,7 @@ enum TemplateInvoiceType: int
             self::PROFORMA       => 'Proforma invoice without fiscal value.',
             self::REVERSE_CHARGE => 'Invoice with reverse charge mechanism (EU B2B).',
             self::EXEMPT         => 'Invoice exempt from taxes.',
+            self::SIMPLIFIED     => 'Simplified invoice without recipient data.',
         };
     }
 }

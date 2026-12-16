@@ -276,6 +276,8 @@ it('can get available template types', function () {
     expect($types)->toHaveKey('proforma');
     expect($types)->toHaveKey('reverse-charge');
     expect($types)->toHaveKey('exempt');
+    expect($types)->toHaveKey('simplified');
+    expect($types['simplified'])->toBe('Factura Simplificada');
     expect($types['fiscal'])->toBe('Factura Fiscal');
 });
 

@@ -36,6 +36,7 @@ return [
         'card'          => 'Card',
         'cash'          => 'Cash',
         'other'         => 'Other',
+        'direct_debit'  => 'Direct debit',
     ],
 
     'allocation_status' => [

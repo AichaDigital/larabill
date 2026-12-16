@@ -14,14 +14,17 @@ use AichaDigital\Larabill\Enums\InvoiceSerieType;
 use AichaDigital\Larabill\Enums\InvoiceStatus;
 use AichaDigital\Larabill\Enums\ItemType;
 use AichaDigital\Larabill\Enums\SaleIntegrityReason;
+use AichaDigital\Larabill\Exceptions\ConversionTypeMismatchException;
 use AichaDigital\Larabill\Exceptions\FiscalConfigChangedException;
 use AichaDigital\Larabill\Exceptions\InvalidInvoiceStatusException;
+use AichaDigital\Larabill\Exceptions\InvalidSimplifiedInvoiceRequestException;
 use AichaDigital\Larabill\Exceptions\InvoiceNotCancellableException;
 use AichaDigital\Larabill\Exceptions\InvoiceNotIssuableException;
 use AichaDigital\Larabill\Exceptions\InvoiceNotOpenableForCollectionException;
 use AichaDigital\Larabill\Exceptions\ReverseChargeWithTaxException;
 use AichaDigital\Larabill\Exceptions\SaleClaimedException;
 use AichaDigital\Larabill\Exceptions\SaleIntegrityException;
+use AichaDigital\Larabill\Exceptions\SimplifiedInvoiceLimitExceededException;
 use AichaDigital\Larabill\Models\CompanyFiscalConfig;
 use AichaDigital\Larabill\Models\GroupedPayment;
 use AichaDigital\Larabill\Models\Invoice;
@@ -147,13 +150,36 @@ class InvoiceService
         // 'rectificative' (AID-971, ADR-014) selects the RECTIFICATIVE fiscal
         // type — the artifact is linked via rectifies_invoice_id, which
         // travels untouched to the created model and is what VerifactuAdapter
-        // maps to R1.
+        // maps to R1. 'simplified' (AID-2376) selects the SIMPLIFIED fiscal
+        // type (RD 1619/2012 art. 4): same two-phase contract, its own series,
+        // and the simplified limit checked in issue().
         $invoiceType = $invoiceData['type'] ?? 'invoice';
         $serieType   = match ($invoiceType) {
             'proforma'      => InvoiceSerieType::PROFORMA,
             'rectificative' => InvoiceSerieType::RECTIFICATIVE,
+            'simplified'    => InvoiceSerieType::SIMPLIFIED,
             default         => InvoiceSerieType::INVOICE,
         };
+
+        // AID-2376 (gate round 1 F6, C-207): a simplified request is refused
+        // before any write when it would rectify, or when the series it WILL
+        // carry — the explicit one, or the configured default (gate round 10,
+        // V1) — belongs to another fiscal type.
+        if ($serieType === InvoiceSerieType::SIMPLIFIED) {
+            if (($invoiceData['rectifies_invoice_id'] ?? null) !== null) {
+                throw InvalidSimplifiedInvoiceRequestException::rectifies();
+            }
+
+            // Gate rounds 11/12 (V1): resolved ONCE into a local — the checked
+            // string is the stored string. The input is rebuilt so `series`
+            // is a plain value: an element the caller bound by reference is
+            // neither written through nor read again after the check. A
+            // non-empty explicit series passes through the resolver without
+            // a configuration read, so the write cannot resolve another one.
+            $simplifiedSeries = $this->seriesResolver->resolve(InvoiceSerieType::SIMPLIFIED, $invoiceData['series'] ?? null);
+            $this->assertSimplifiedSeriesIsNotForeign($simplifiedSeries);
+            $invoiceData = ['series' => $simplifiedSeries] + $invoiceData;
+        }
 
         // §7.2 (rounds 9/10, V14/V15): lifecycle outcomes are never birth
         // inputs. Rejected on the NORMALIZED state — the mapper accepts both
@@ -300,40 +326,6 @@ class InvoiceService
     }
 
     /**
-     * Issue a fiscal document: consume its correlative, stamp the issuance
-     * fields from ONE instant and close it fiscally (ADR-016 §6).
-     *
-     * Eligible: a DRAFT (direct) or PREPARED (conversion-born) document. An
-     * already-ISSUED invoice is returned unchanged — idempotency comes FIRST
-     * (§6 step 1, round 3 finding S3), before eligibility, so a retry after a
-     * committed issuance is a no-op.
-     *
-     * Step order (§6): proforma-first locking (§6.3) → idempotency →
-     * eligibility → fiscal-coherence validation → conversion-born identity
-     * re-run (FiscalChangeDetector, the §14 seam) → ONE issuance instant
-     * through the ambient-transaction numbering path (§6.1) → the five
-     * issuance fields from that instant (`fiscal_year` is the CONFIGURED
-     * fiscal year of the instant via `RegionalContext`, round 1 finding V4 —
-     * never the calendar year) → fiscally closed by the §6.5 guards →
-     * submission stamp (config-derived, §6 step 7) → ISSUED (conversion-born:
-     * proforma `CONVERTING → CONVERTED`; collection axis stays DRAFT, §5.2).
-     *
-     * Retry ownership is scoped exactly like the §7.1 durability (round 2,
-     * B2): the whole-unit deadlock retry is owned HERE only when `issue()` is
-     * the OUTERMOST transaction — nested inside a caller's transaction,
-     * Laravel raises DeadlockException instead of retrying and the caller
-     * owns its unit.
-     *
-     * Failure taxonomy (§6): transient (lock/deadlock) → rollback, the
-     * document stays DRAFT/PREPARED, retryable; domain-invalid → typed
-     * exceptions naming the remedy.
-     *
-     * @api New surface of the ADR-016 lifecycle (§11.1).
-     *
-     * @throws InvoiceNotIssuableException On a document that can never be issued
-     * @throws FiscalConfigChangedException When a conversion-born document's identity no longer holds
-     */
-    /**
      * C1 — the named public transition that opens an ISSUED document for
      * settlement allocation (AID-1997 spec §3, D5, S2).
      *
@@ -408,6 +400,48 @@ class InvoiceService
         });
     }
 
+    /**
+     * Issue a fiscal document: consume its correlative, stamp the issuance
+     * fields from ONE instant and close it fiscally (ADR-016 §6).
+     *
+     * Eligible: a DRAFT (direct) or PREPARED (conversion-born) document. An
+     * already-ISSUED invoice is returned unchanged — idempotency comes FIRST
+     * (§6 step 1, round 3 finding S3), before eligibility, so a retry after a
+     * committed issuance is a no-op.
+     *
+     * Step order (§6): proforma-first locking (§6.3) → idempotency →
+     * eligibility → fiscal-coherence validation → conversion-born identity
+     * re-run (FiscalChangeDetector, the §14 seam) → ONE issuance instant
+     * through the ambient-transaction numbering path (§6.1) → the five
+     * issuance fields from that instant (`fiscal_year` is the CONFIGURED
+     * fiscal year of the instant via `RegionalContext`, round 1 finding V4 —
+     * never the calendar year) → fiscally closed by the §6.5 guards →
+     * submission stamp (config-derived, §6 step 7) → ISSUED (conversion-born:
+     * proforma `CONVERTING → CONVERTED`; collection axis stays DRAFT, §5.2).
+     *
+     * Retry ownership is scoped exactly like the §7.1 durability (round 2,
+     * B2): the whole-unit deadlock retry is owned HERE only when `issue()` is
+     * the OUTERMOST transaction — nested inside a caller's transaction,
+     * Laravel raises DeadlockException instead of retrying and the caller
+     * owns its unit.
+     *
+     * Failure taxonomy (§6): transient (lock/deadlock) → rollback, the
+     * document stays DRAFT/PREPARED, retryable; domain-invalid → typed
+     * exceptions naming the remedy.
+     *
+     * A SIMPLIFIED document's lines are read with a locking read, which under
+     * REPEATABLE READ also locks the index gap after them until the
+     * transaction ends: inserts of invoice lines by other connections may
+     * wait until it commits, and a caller transaction that does more than
+     * issue one simplified invoice can be a deadlock victim and must retry at
+     * its outermost transaction (CHANGELOG 9.8.0, Known limits).
+     *
+     * @api New surface of the ADR-016 lifecycle (§11.1).
+     *
+     * @throws InvoiceNotIssuableException On a document that can never be issued
+     * @throws FiscalConfigChangedException When a conversion-born document's identity no longer holds
+     * @throws SimplifiedInvoiceLimitExceededException When a SIMPLIFIED document exceeds the simplified limit (AID-2376), before a number is consumed
+     */
     public function issue(Invoice $invoice): Invoice
     {
         return DB::transaction(function () use ($invoice): Invoice {
@@ -523,6 +557,20 @@ class InvoiceService
                     throw SaleIntegrityException::because(SaleIntegrityReason::CurrencyDrift, (string) $saleReservationId, (string) $invoice->id, 'the fiscal config currency ('.($saleConfig?->currency ?? 'none').") differs from the sale reservation's ".($saleReservation?->expected_currency ?? 'none').' at issuance');
                 }
             }
+
+            // AID-2376 after AID-2063: the one-off sale's config lock goes FIRST,
+            // then the simplified guards' locking read of the lines — the same
+            // order the voucher sale above already takes (config → lines), so
+            // issue() acquires them in one order on every path. Both run
+            // before the correlative is consumed.
+            // AID-2376 (RD 1619/2012 art. 4.1.a): a SIMPLIFIED row above the
+            // limit never consumes a number, however the row was created —
+            // the only numbering call site is below, so the guard sits here.
+            // Gate round 10 (V1): the same holds for the row's series and
+            // rectification link, which an update may have changed after
+            // creation — checked on the row reloaded under the lock.
+            $this->assertSimplifiedRowIsCoherent($invoice);
+            $this->assertFitsSimplifiedLimit($invoice);
 
             $instant = now();
             $number  = $this->invoiceNumbering->generateNumberInTransaction(
@@ -719,9 +767,13 @@ class InvoiceService
      *     verify_fiscally?: bool,
      *     force?: bool,
      *     on_changes?: 'throw'|'warn'|'ignore',
-     *     series?: string|null
+     *     series?: string|null,
+     *     type?: 'invoice'|'simplified'
      * }  $options  forwarded to the conversion; `verify_fiscally` runs
-     *             post-issuance (verification requires the correlative)
+     *             post-issuance (verification requires the correlative);
+     *             `type` (AID-2376) chooses the fiscal type of the child,
+     *             the same word `createInvoice()` takes — 'invoice' (the
+     *             default) or 'simplified'
      */
     public function convertAndIssue(Invoice $proforma, array $options = []): ProformaConversionResult
     {
@@ -764,13 +816,17 @@ class InvoiceService
      * @param  array{
      *     force?: bool,
      *     on_changes?: 'throw'|'warn'|'ignore',
-     *     series?: string|null
-     * }  $options  `verify_fiscally` is accepted for call-shape compatibility
+     *     series?: string|null,
+     *     type?: 'invoice'|'simplified'
+     * }  $options  `type` (AID-2376): the fiscal type of the child, default
+     *              'invoice'. `verify_fiscally` is accepted for call-shape compatibility
      *              but defers to the issuance: verification requires the
      *              correlative, so it runs in `convertAndIssue()` (or
      *              post-`issue()`); the plain PREPARED return does not verify.
      *
      * @throws FiscalConfigChangedException When critical changes detected and force=false
+     * @throws SimplifiedInvoiceLimitExceededException When `type` is 'simplified', no child exists yet and the total exceeds the limit
+     * @throws \InvalidArgumentException When `type` is neither 'invoice' nor 'simplified'
      */
     public function convertProformaToInvoice(Invoice $proforma, array $options = []): ProformaConversionResult
     {
@@ -784,6 +840,11 @@ class InvoiceService
             if ($proforma->serie !== InvoiceSerieType::PROFORMA) {
                 throw new \InvalidArgumentException('Invoice is not a proforma');
             }
+
+            // AID-2376: the fiscal type of the child, in createInvoice()'s
+            // vocabulary. Only the two types a conversion can legally yield.
+            $childSerie   = $this->conversionChildSerie($options);
+            $explicitType = ($options['type'] ?? null) !== null;
 
             // AID-1825 §1a rule 1: a proforma claimed by a voucher sale is
             // converted by the sale only. Unclaimed proformas: no change.
@@ -799,11 +860,48 @@ class InvoiceService
             // Idempotency check (§3.2, unchanged): return the already-converted
             // document (PREPARED, or ISSUED when the caller went on to issue).
             if ($proforma->converted_invoice_id) {
-                $existingInvoice = Invoice::find($proforma->converted_invoice_id);
+                // Gate rounds 1-2 (F3, V1, V2): the child is resolved under the
+                // proforma lock (lock order proforma → invoice) BEFORE any
+                // series or limit check. An EXPLICIT type that differs from
+                // the child's is refused; otherwise the child is returned as
+                // it is, issued or not — the limit of an unissued child is
+                // enforced by issue().
+                $existingInvoice = Invoice::query()->whereKey($proforma->converted_invoice_id)->lockForUpdate()->first();
                 if ($existingInvoice) {
+                    if ($explicitType && $existingInvoice->serie !== $childSerie) {
+                        throw ConversionTypeMismatchException::forChild($proforma, $existingInvoice, $childSerie);
+                    }
+
                     return new ProformaConversionResult($existingInvoice);
                 }
                 throw new \InvalidArgumentException('Proforma already converted to invoice');
+            }
+
+            // A NEW simplified child (gate round 2, V1/V2): the series check
+            // and the limit run only here, before the conversion writes
+            // anything; an existing child was returned above whatever the
+            // series configuration or the limit say now, and issue() keeps
+            // the limit for the unissued one.
+            $childSeries = $options['series'] ?? null;
+            if ($childSerie === InvoiceSerieType::SIMPLIFIED) {
+                // The series the child WILL carry (gate round 10, V1): the
+                // explicit option, or the configured simplified default —
+                // resolved ONCE and handed to the write (gate round 11, V1).
+                $childSeries = $this->seriesResolver->resolve(InvoiceSerieType::SIMPLIFIED, $childSeries);
+                $this->assertSimplifiedSeriesIsNotForeign($childSeries);
+
+                $limit = $this->simplifiedInvoiceLimit();
+                // A plain read, like fitsSimplifiedInvoice() (gate round 3, V2):
+                // a range locking read followed by inserting the child's lines
+                // in the same transaction is the gap-lock deadlock pattern, and
+                // the promise does not need it — a child built from a stale
+                // snapshot is PREPARED and issue() refuses it when it exceeds
+                // the limit.
+                $total = $this->simplifiedTotal($proforma);
+
+                if ($total->isGreaterThan($limit)) {
+                    throw SimplifiedInvoiceLimitExceededException::forInvoice($proforma, $total, $limit);
+                }
             }
 
             // ADR-001: Detect fiscal configuration changes (policy consumed
@@ -884,8 +982,9 @@ class InvoiceService
                 // AID-576: forward the per-call fiscal series a consumer opted
                 // into (RD 1619/2012 art. 6 — multiple series for the same
                 // type). null → InvoiceSeriesResolver resolves the default.
-                'series'        => $options['series'] ?? null,
-            ], [], InvoiceSerieType::INVOICE, InvoiceStatus::DRAFT, false, InvoiceDocumentStatus::PREPARED);
+                // A simplified child carries the series checked above.
+                'series'        => $childSeries,
+            ], [], $childSerie, InvoiceStatus::DRAFT, false, InvoiceDocumentStatus::PREPARED);
 
             // §9: the proforma freezes at conversion — CONVERTING, immutable,
             // mirror written at conversion (unchanged), conversion instant.
@@ -967,6 +1066,210 @@ class InvoiceService
         ], true)) {
             throw InvalidInvoiceStatusException::forbiddenBirthState($status);
         }
+    }
+
+    /**
+     * Whether a document or a total fits a SIMPLIFIED invoice (AID-2376):
+     * its total, VAT included, does not exceed
+     * `larabill.simplified_invoice.max_total` (RD 1619/2012 art. 4.1.a, "no
+     * exceda": equal is accepted). Side-effect free — call it BEFORE charging,
+     * so a total above the limit is refused up front. It is the same rule
+     * `issue()` enforces on a SIMPLIFIED row before numbering; there is one
+     * implementation. Which customers get a simplified invoice is the
+     * consumer's policy: this answers only the amount.
+     *
+     * @api New surface (AID-2376).
+     *
+     * @param  Invoice|FixedDecimal  $subject  a document (its `total_amount`) or a total, VAT included, in the document's currency
+     *
+     * @throws \InvalidArgumentException when the configured limit is not a positive integer
+     */
+    public function fitsSimplifiedInvoice(Invoice|FixedDecimal $subject): bool
+    {
+        return ! $this->simplifiedTotal($subject)->isGreaterThan($this->simplifiedInvoiceLimit());
+    }
+
+    /**
+     * The amount the simplified rule compares (gate round 1, F2/F4). For a
+     * document: the GREATER of the header total and the sum of the line
+     * totals, so neither a stale header nor edited lines slip under the limit
+     * (a mismatch alone is not refused). For a raw amount: normalized to
+     * cents exactly like the model cast (FixedDecimalCast, scale 2, HalfUp).
+     * The line sum is over the rows the relation returns: a row hidden by a
+     * global scope of the configured line model is absent from it, as from
+     * calculateTotals(), the PDF and the frozen tax data (gate round 5, V1).
+     * The header is compared as the subject carries it: issue() passes the row
+     * it reloaded under its lock, the conversion pre-check of a new child the
+     * proforma it reloaded under its lock, fitsSimplifiedInvoice() the
+     * caller's instance.
+     */
+    protected function simplifiedTotal(Invoice|FixedDecimal $subject, bool $lockLines = false): FixedDecimal
+    {
+        if (! $subject instanceof Invoice) {
+            return $subject->toScale(2);
+        }
+
+        // Gate rounds 2-3, S1 (measured on MySQL 8.4 and MariaDB 11.4): inside
+        // a caller's REPEATABLE READ transaction a plain read of the lines
+        // returns the caller's pinned snapshot. issue() — the single
+        // enforcement point — reads them ONCE with a locking read, which sees
+        // the committed rows, and hands THOSE rows to the model as its
+        // `items` relation, so the rest of issue() (the fiscal snapshot
+        // included) is built from the lines that were checked. The pre-charge
+        // check and the conversion pre-check stay plain reads. Both read
+        // through the relation (gate round 4, V1), so the rows handed over
+        // are the relation's own: the configured line model
+        // (`larabill.models.invoice_item`) and whatever it exposes.
+        $query = $subject->items();
+        if ($lockLines) {
+            $query->lockForUpdate();
+        }
+
+        $rows = $query->get();
+        if ($lockLines) {
+            $subject->setRelation('items', $rows);
+        }
+
+        $lines = $rows
+            ->reduce(fn (FixedDecimal $carry, InvoiceItem $item): FixedDecimal => $carry->plus($item->total_amount), FixedDecimal::zero(2));
+
+        return $lines->isGreaterThan($subject->total_amount) ? $lines : $subject->total_amount;
+    }
+
+    /**
+     * The issue-time check of a SIMPLIFIED row's identity (AID-2376, gate
+     * round 10, V1): the series it stores must belong to no other fiscal
+     * type, and it must not rectify. Creation checks both on the request;
+     * this checks the row that is about to be numbered, so an update between
+     * creation and issuance, or a configuration that changed since, cannot
+     * number a simplified invoice in another type's series.
+     *
+     * @throws InvalidSimplifiedInvoiceRequestException
+     */
+    protected function assertSimplifiedRowIsCoherent(Invoice $invoice): void
+    {
+        if ($invoice->serie !== InvoiceSerieType::SIMPLIFIED) {
+            return;
+        }
+
+        if ($invoice->rectifies_invoice_id !== null) {
+            throw InvalidSimplifiedInvoiceRequestException::rectifies();
+        }
+
+        $this->assertSimplifiedSeriesIsNotForeign($invoice->prefix);
+    }
+
+    /**
+     * The issue-time half of fitsSimplifiedInvoice(): a SIMPLIFIED row above
+     * the limit is refused before its number is consumed (AID-2376).
+     *
+     * @throws SimplifiedInvoiceLimitExceededException
+     */
+    protected function assertFitsSimplifiedLimit(Invoice $invoice): void
+    {
+        if ($invoice->serie !== InvoiceSerieType::SIMPLIFIED) {
+            return;
+        }
+
+        // One read of the limit per decision (gate round 1, F7).
+        $limit = $this->simplifiedInvoiceLimit();
+        $total = $this->simplifiedTotal($invoice, lockLines: true);
+
+        if ($total->isGreaterThan($limit)) {
+            throw SimplifiedInvoiceLimitExceededException::forInvoice($invoice, $total, $limit);
+        }
+    }
+
+    /**
+     * The configured simplified limit, base-100. The default lives HERE, at
+     * the point of read, because mergeConfigFrom() is shallow: a consumer
+     * that published config/larabill.php before 9.8.0 has no
+     * `simplified_invoice` key and still gets the legal limit. A value that is
+     * not a positive integer fails loud — no silent fallback.
+     *
+     * @throws \InvalidArgumentException
+     */
+    protected function simplifiedInvoiceLimit(): FixedDecimal
+    {
+        $raw = config('larabill.simplified_invoice.max_total', 40000);
+
+        // The env value arrives uncast (gate round 1, F7): an int, or a
+        // string of digits only. Anything else — '400.00', '1.9', '40000oops',
+        // true — is refused instead of being truncated by a cast.
+        $limit = match (true) {
+            is_int($raw)                                => $raw,
+            // Digits only AND a round trip: '040000' and an overflowing
+            // '9223372036854775808' (which PHP clamps to PHP_INT_MAX) fail.
+            is_string($raw) && ctype_digit($raw) && (string) (int) $raw === $raw => (int) $raw,
+            default                                                              => null,
+        };
+
+        if ($limit === null || $limit <= 0) {
+            throw new \InvalidArgumentException(sprintf(
+                'larabill.simplified_invoice.max_total must be a positive base-100 integer, or a string of digits (40000 = 400.00), got %s.',
+                var_export($raw, true),
+            ));
+        }
+
+        return FixedDecimal::ofUnscaled($limit, 2);
+    }
+
+    /**
+     * C-207 (AID-2376): the series of a SIMPLIFIED document — the one it will
+     * carry or the one it stores (gate round 10, V1) — must not be one the
+     * installation configured for another fiscal type. The
+     * counter is keyed by (prefix, serie), so a simplified row in the
+     * ordinary series would print the ordinary numbers again. The general
+     * crossing for other types is pre-existing and tracked in AID-2391.
+     *
+     * @throws InvalidSimplifiedInvoiceRequestException
+     */
+    protected function assertSimplifiedSeriesIsNotForeign(mixed $series): void
+    {
+        $series = is_string($series) ? trim($series) : '';
+
+        if ($series === '') {
+            return;
+        }
+
+        // The other fiscal types come from the enum (gate round 11, V3): a
+        // key under `series` that is no fiscal type is ignored.
+        $configured = [];
+        foreach (InvoiceSerieType::cases() as $type) {
+            if ($type !== InvoiceSerieType::SIMPLIFIED) {
+                $configured[] = [$type->label(), config('larabill.invoice_numbering.series.'.$type->label())];
+            }
+        }
+        // The legacy prefix keys the resolver still falls back to.
+        $configured[] = ['invoice', config('larabill.invoice_numbering.invoice_prefix')];
+        $configured[] = ['proforma', config('larabill.invoice_numbering.proforma_prefix')];
+
+        foreach ($configured as [$type, $value]) {
+            if (is_string($value) && trim($value) === $series) {
+                throw InvalidSimplifiedInvoiceRequestException::seriesOfAnotherType($series, $type);
+            }
+        }
+    }
+
+    /**
+     * The fiscal type of a conversion-born child (AID-2376), from the
+     * `type` option in createInvoice()'s vocabulary. Absent: INVOICE, as
+     * before 9.8.0.
+     *
+     * @param  array<string, mixed>  $options
+     *
+     * @throws \InvalidArgumentException on any other value
+     */
+    protected function conversionChildSerie(array $options): InvoiceSerieType
+    {
+        return match ($options['type'] ?? 'invoice') {
+            'invoice'    => InvoiceSerieType::INVOICE,
+            'simplified' => InvoiceSerieType::SIMPLIFIED,
+            default      => throw new \InvalidArgumentException(sprintf(
+                "A proforma converts into 'invoice' or 'simplified', not %s.",
+                var_export($options['type'], true),
+            )),
+        };
     }
 
     /**

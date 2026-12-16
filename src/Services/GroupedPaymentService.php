@@ -34,8 +34,9 @@ class GroupedPaymentService
      * one allocation per invoice. Since 8.3 (AID-962) it resolves a replayed
      * key BEFORE delegating (legacy comparison: payer, currency, amount,
      * distinct invoice ids) and creates through PaymentService::process()
-     * with ReplayPolicy::Legacy — method Card, no recorder, receivedAt =
-     * paidAt, and the same derived key as 8.x. Since 9.0.0 (AID-1778) it also
+     * with ReplayPolicy::Legacy — no recorder, receivedAt = paidAt, and the
+     * same derived key as 8.x. The method is `$method`, Card when the caller
+     * names none (AID-2398; earlier releases always recorded Card). Since 9.0.0 (AID-1778) it also
      * accepts PARTIALLY_PAID invoices and allocates exactly each invoice's
      * amountOutstanding(), so $amount must equal the under-lock sum of the
      * outstandings; wholly unpaid invoices keep the 8.3 behavior because
@@ -56,9 +57,11 @@ class GroupedPaymentService
      * fresh outstanding is smaller than the allocation built earlier), a
      * fully-settling one as notPayableStatus. A same-key replay compares
      * immutable payload fields only and returns the original payment
-     * verbatim.
+     * verbatim; the method is not among them, nor part of the derived key
+     * (AID-2398), so a retry naming another method returns the recorded one.
      *
      * @param  list<string>  $invoiceIds
+     * @param  PaymentMethod  $method  how the money arrived (AID-2398); Card when omitted
      *
      * @throws PaymentOutsideTransactionRequiredException when called inside a caller's transaction
      */
@@ -70,13 +73,14 @@ class GroupedPaymentService
         string $currency,
         ?string $reference = null,
         ?string $idempotencyKey = null,
+        PaymentMethod $method = PaymentMethod::Card,
     ): GroupedPayment {
         OutermostTransaction::assert(__METHOD__); // AID-1884: before any read
 
         $key      = $idempotencyKey ?? $this->deriveIdempotencyKey($billableUserId, $invoiceIds, $currency, $amount);
         $payments = app(PaymentService::class);
 
-        $outcome = DB::transaction(function () use ($payments, $billableUserId, $invoiceIds, $paidAt, $amount, $currency, $reference, $key): GroupedPayment|ReceiveRequest {
+        $outcome = DB::transaction(function () use ($payments, $billableUserId, $invoiceIds, $paidAt, $amount, $currency, $reference, $key, $method): GroupedPayment|ReceiveRequest {
             $existing = GroupedPayment::where('idempotency_key', $key)->first();
             if ($existing !== null) {
                 if ($existing->isReversed()) {
@@ -101,7 +105,7 @@ class GroupedPaymentService
 
             $this->assertEligible($billableUserId, $currency, $orderedIds, $invoices, $amount);
 
-            return $this->legacyRequest($billableUserId, $invoices, $paidAt, $amount, $currency, $reference, $key);
+            return $this->legacyRequest($billableUserId, $invoices, $paidAt, $amount, $currency, $reference, $key, $method);
         });
 
         if ($outcome instanceof GroupedPayment) {
@@ -208,14 +212,14 @@ class GroupedPaymentService
      * The receive request equivalent to an eligible register() call: one
      * allocation per invoice for its amountOutstanding() (AID-1778: a
      * PARTIALLY_PAID invoice contributes exactly what is left; a wholly
-     * unpaid one contributes its full total, as 8.3 did), method Card, no
-     * recorder. The notPayableAmount floor stays on total_amount.
+     * unpaid one contributes its full total, as 8.3 did), the caller's
+     * method (Card unless named, AID-2398), no recorder. The notPayableAmount floor stays on total_amount.
      *
      * @param  Collection<int, Invoice>  $invoices  locked and eligible
      *
      * @throws GroupedPaymentValidationException when an invoice total is not positive
      */
-    private function legacyRequest(string $billableUserId, Collection $invoices, DateTimeInterface $paidAt, FixedDecimal $amount, string $currency, ?string $reference, string $key): ReceiveRequest
+    private function legacyRequest(string $billableUserId, Collection $invoices, DateTimeInterface $paidAt, FixedDecimal $amount, string $currency, ?string $reference, string $key, PaymentMethod $method): ReceiveRequest
     {
         $allocations = [];
         foreach ($invoices as $invoice) {
@@ -226,7 +230,7 @@ class GroupedPaymentService
         }
 
         return ReceiveRequest::fromReceive(
-            $billableUserId, $amount, $currency, $paidAt, PaymentMethod::Card, $reference, null,
+            $billableUserId, $amount, $currency, $paidAt, $method, $reference, null,
             $allocations, CreditMovementKind::SURPLUS, $key,
         );
     }

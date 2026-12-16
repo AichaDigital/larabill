@@ -104,6 +104,8 @@ LARABILL_TEST_MYSQL_USERNAME=root
 LARABILL_TEST_MYSQL_PASSWORD=root
 ```
 
+Optional: `LARABILL_TEST_MYSQL_METRICS_USER` and `LARABILL_TEST_MYSQL_METRICS_PASSWORD` name a user of the same server that can read `information_schema.INNODB_METRICS` (the PROCESS privilege), used only by the concurrency tests to read the engine's deadlock counter when the test user cannot; CI needs neither, because its user can read the metric.
+
 Quick local run with Docker:
 
 ```bash

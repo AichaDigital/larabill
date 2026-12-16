@@ -93,6 +93,18 @@ return [
         'fiscal_year_start_month' => 1, // 1 for January, 7 for July, etc.
     ],
 
+    // Simplified invoice (AID-2376, RD 1619/2012 art. 4.1.a): the maximum
+    // total, VAT included, of a SIMPLIFIED document. The law says "no
+    // exceda", so a total EQUAL to the limit is accepted. Base-100 integer in
+    // the document's currency (40000 = 400.00). Enforced in
+    // InvoiceService::issue() before a number is consumed, and answered in
+    // advance by InvoiceService::fitsSimplifiedInvoice(). The package reads
+    // this key with the same default, so a consumer whose published config
+    // predates 9.8.0 gets the legal limit without republishing.
+    'simplified_invoice' => [
+        'max_total' => env('LARABILL_SIMPLIFIED_MAX_TOTAL', 40000),
+    ],
+
     // Model mappings for extensibility. The user model is deliberately NOT
     // listed here: it resolves through 'user_model' above (LARABILL_USER_MODEL).
     // Set 'models.user' only as an explicit override — when present and the
